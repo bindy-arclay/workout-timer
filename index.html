@@ -65,6 +65,9 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:3px}
 .summary b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
 .start{flex:none;min-width:46%;height:58px;border-radius:999px;border:1.5px solid var(--amber);color:var(--amber);font-size:22px;font-weight:700;letter-spacing:.2em;text-transform:uppercase;padding-inline:24px;box-shadow:0 0 18px color-mix(in srgb,var(--amber) 25%,transparent)}
 .start:active{background:color-mix(in srgb,var(--amber) 20%,transparent)}
+.snd{flex:none;width:52px;height:52px;border-radius:50%;border:1.5px solid var(--line);color:var(--muted);display:grid;place-items:center}
+.snd svg{width:22px;height:22px}
+.snd[aria-pressed=true]{border-color:color-mix(in srgb,var(--amber) 55%,transparent);color:var(--amber)}
 
 /* ---------- Run ---------- */
 #run{padding-left:max(20px,env(safe-area-inset-left,0px));padding-right:max(20px,env(safe-area-inset-right,0px))}
@@ -125,6 +128,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:3px}
   .row{min-height:64px;padding:8px 0}
   .startbar{padding:8px 0 10px}
   .start{height:50px}
+  .snd{width:46px;height:46px}
 }
 @media (prefers-reduced-motion:reduce){
   .clock.warn svg,.dots i.now{animation:none}
@@ -142,6 +146,7 @@ button:focus-visible{outline:2px solid var(--tone);outline-offset:3px}
   </nav>
   <div class="scroll"><div class="panel" id="panel"></div><p class="note" id="panelNote"></p></div>
   <div class="startbar">
+    <button class="snd" id="sndBtn" aria-pressed="true" aria-label="Beeps"></button>
     <div class="summary" id="summary"></div>
     <button class="start" id="startBtn">Start</button>
   </div>
@@ -209,6 +214,8 @@ const I = {
   play:'<svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></svg>',
   skip:'<svg viewBox="0 0 24 24"><path d="M5 5v14l10-7z" fill="currentColor"/><rect x="16" y="5" width="3" height="14" rx="1" fill="currentColor"/></svg>',
   stop:'<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></svg>',
+  soundOn:'<svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.2 6.5a7.8 7.8 0 0 1 0 11" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>',
+  soundOff:'<svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>',
   back:'<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>',
 };
 
@@ -233,13 +240,67 @@ const MODES = {
     note:'For rest between strength sets. Tap a preset, start, and tap Rest again when your next set is done.'},
 };
 const STORE='scoreboard-timer.v2';
-let state = {mode:'intervals', cfg:{}};
+let state = {mode:'intervals', cfg:{}, sound:true};
 for(const [m,d] of Object.entries(MODES)){ state.cfg[m]={}; d.fields.forEach(f=>state.cfg[m][f.key]=f.def); }
 try{ const s=JSON.parse(localStorage.getItem(STORE)||'null');
   if(s && MODES[s.mode]) state.mode=s.mode;
+  if(s && typeof s.sound==='boolean') state.sound=s.sound;
   if(s && s.cfg) for(const m in MODES) Object.assign(state.cfg[m], s.cfg[m]||{});
 }catch(e){}
 const save=()=>{ try{ localStorage.setItem(STORE,JSON.stringify(state)); }catch(e){} };
+
+/* ---------- Beeps ----------
+   Goal: beep OVER the user's music (Spotify etc.) without pausing it.
+   - Only Web Audio is used. An <audio> element would take over the phone's audio and pause other apps.
+   - navigator.audioSession.type='ambient' (Safari / iOS 16.4+) tells the phone these sounds mix with
+     other audio. Side effect on iPhone: ambient sounds obey the Ring/Silent switch, so in silent mode no beeps.
+   - The AudioContext is created on the Start tap (browsers only allow audio after a tap), and suspended
+     when the workout ends so the page stops holding the phone's audio. */
+const Sound=(()=>{
+  let ctx=null, idleT=0;
+  const session=()=>{ try{ if(navigator.audioSession && navigator.audioSession.type!=='ambient') navigator.audioSession.type='ambient'; }catch(e){} };
+  session();
+  function unlock(){
+    if(!state.sound) return;
+    session(); clearTimeout(idleT);
+    const AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+    try{
+      if(!ctx) ctx=new AC();
+      if(ctx.state!=='running') ctx.resume().catch(()=>{});
+      const b=ctx.createBuffer(1,1,22050), src=ctx.createBufferSource(); src.buffer=b; src.connect(ctx.destination); src.start(0);
+    }catch(e){}
+  }
+  function tone(freq,dur,at,vol){
+    const t=ctx.currentTime+0.02+at, o=ctx.createOscillator(), g=ctx.createGain();
+    o.type='square'; o.frequency.value=freq;
+    g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(vol,t+0.01);
+    g.gain.setValueAtTime(vol,t+dur-0.04); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t+dur+0.02);
+  }
+  const PATTERNS={
+    tick:[[880,.12,0]],                                  // 3-2-1 countdown
+    work:[[1320,.45,0]],                                 // long high beep: go
+    rest:[[990,.16,0],[660,.3,.2]],                      // falling pair: ease off
+    done:[[880,.16,0],[1100,.16,.22],[1320,.5,.44]],     // rising triple: finished
+  };
+  function beep(kind){
+    if(!state.sound || !ctx) return;
+    session(); clearTimeout(idleT);
+    try{
+      if(ctx.state!=='running') ctx.resume().catch(()=>{});
+      (PATTERNS[kind]||PATTERNS.tick).forEach(([f,d,a])=>tone(f,d,a,kind==='tick'?.18:.25));
+    }catch(e){}
+  }
+  function idle(delay=0){
+    clearTimeout(idleT);
+    idleT=setTimeout(()=>{ try{ ctx && ctx.state==='running' && ctx.suspend(); }catch(e){} }, delay);
+  }
+  return {unlock,beep,idle};
+})();
+function renderSound(){
+  const b=$('sndBtn'); b.setAttribute('aria-pressed',state.sound); b.innerHTML=state.sound?I.soundOn:I.soundOff;
+  b.setAttribute('aria-label',state.sound?'Beeps on. Tap to turn off':'Beeps off. Tap to turn on');
+}
 
 const stepFor = v => v<60?5 : v<300?15 : v<1200?30 : 60;
 function bump(f, v, dir){
@@ -329,10 +390,11 @@ const now=()=>performance.now();
 
 async function wake(){ try{ if('wakeLock' in navigator && !lock){ lock=await navigator.wakeLock.request('screen'); lock.addEventListener('release',()=>lock=null); } }catch(e){} }
 function sleep(){ try{ lock && lock.release(); }catch(e){} lock=null; }
-document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible' && R && !R.done){ wake(); tick(); } });
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible' && R && !R.done){ wake(); if(!R.paused) Sound.unlock(); tick(); } });
 
 function start(){
   const m=state.mode, c={...state.cfg[m]};
+  Sound.unlock();
   R={m,c,seq:build(m,c),i:0,t0:now(),paused:false,ps:0,done:false,started:now()};
   $('setup').hidden=true; run.hidden=false; lastText='';
   wake(); phaseChanged(); loop();
@@ -361,7 +423,7 @@ function paint(ph,e){
   fill.style.transform=`translateY(${y}%)`; edge.style.transform=`translateY(${y}%)`;
   const warn = rem!=null && rem<=3 && rem>0 && !R.paused;
   clock.classList.toggle('warn',warn);
-  if(warn && rem!==lastWarn){ lastWarn=rem; pulseFlash('tick'); }
+  if(warn && rem!==lastWarn){ lastWarn=rem; pulseFlash('tick'); Sound.beep('tick'); }
   if(!warn) lastWarn=-1;
 }
 function pulseFlash(kind){ flash.classList.remove('go','tick'); void flash.offsetWidth; flash.classList.add(kind); }
@@ -369,6 +431,7 @@ function phaseChanged(){
   const ph=R.seq[R.i];
   run.dataset.tone=ph.tone; $('phase').textContent=ph.label; lastText='';
   pulseFlash('go');
+  if(ph.kind!=='prep') Sound.beep(ph.kind==='work'||ph.kind==='up' ? 'work' : 'rest');
   // counts + dots
   const c=R.c, counts=$('counts'), dots=$('dots');
   if(R.m==='intervals' && ph.round){
@@ -404,7 +467,7 @@ function renderControls(){
     armed=setTimeout(()=>{ armed=null; b.classList.remove('arm'); $('hint').textContent=''; },3000); };
 }
 function togglePause(){
-  if(R.paused){ R.t0+=now()-R.ps; R.paused=false; wake(); } else { R.ps=now(); R.paused=true; }
+  if(R.paused){ R.t0+=now()-R.ps; R.paused=false; wake(); Sound.unlock(); } else { R.ps=now(); R.paused=true; Sound.idle(); }
   run.classList.toggle('paused',R.paused); renderControls(); tick();
 }
 function skip(){
@@ -426,13 +489,16 @@ function finish(){
   $('dots').querySelectorAll('i').forEach(i=>{ i.className='done'; });
   $('next').textContent='';
   pulseFlash('go'); setTimeout(()=>pulseFlash('go'),800);
+  Sound.beep('done'); Sound.idle(2000);
   renderControls();
 }
 function exit(){
-  if(R){ R.done=true; } cancelAnimationFrame(raf); clearInterval(iv); sleep();
+  if(R){ R.done=true; } cancelAnimationFrame(raf); clearInterval(iv); sleep(); Sound.idle(600);
   run.hidden=true; run.classList.remove('paused'); $('setup').hidden=false; R=null; renderSetup();
 }
 $('startBtn').onclick=start;
+$('sndBtn').onclick=()=>{ state.sound=!state.sound; save(); renderSound(); if(state.sound){ Sound.unlock(); Sound.beep('tick'); Sound.idle(800); } };
+renderSound();
 renderSetup();
 })();
 </script>

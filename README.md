@@ -1,6 +1,6 @@
 # Scoreboard Timer
 
-A workout timer for iPhone, styled as a glowing LED scoreboard. No sound, so it never interrupts your music.
+A workout timer for iPhone, styled as a glowing LED scoreboard. Optional beeps play over your music (Spotify, Apple Music) without pausing it. On iPhone the beeps follow the Ring/Silent switch, so they are silent in silent mode. Tap the speaker button on the set-up screen to turn them off.
 
 - **Intervals:** work and rest rounds, sets, rest between sets and a get-ready countdown
 - **Count up** and **count down**
